@@ -12,7 +12,7 @@ import validate, { Network } from 'bitcoin-address-validation';
 import { PsbtInputAccounts, SatsConnector } from './base';
 
 const getWalletNetwork = (network: Network) => ({
-  type: network === 'mainnet' ? BitcoinNetworkType.Mainnet : BitcoinNetworkType.Testnet
+  type: network === 'mainnet' ? BitcoinNetworkType.Mainnet : BitcoinNetworkType.Testnet4
 });
 
 declare global {

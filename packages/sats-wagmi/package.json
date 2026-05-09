@@ -59,7 +59,7 @@
     "bitcoinjs-lib": "^6.1.5",
     "bs58check": "^2.1.2",
     "clean-package": "^2.2.0",
-    "sats-connect": "^1.1.2",
+    "sats-connect": "^3.1.0",
     "usehooks-ts": "^3.1.0"
   },
   "clean-package": "../../clean-package.config.json"
