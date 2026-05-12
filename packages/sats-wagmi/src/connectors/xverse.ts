@@ -1,19 +1,8 @@
-import {
-  AddressPurpose,
-  BitcoinNetworkType,
-  getAddress,
-  sendBtcTransaction,
-  signTransaction,
-  signMessage
-} from 'sats-connect';
+import { AddressPurpose, RpcErrorCode, request } from 'sats-connect';
 import { base64, hex } from '@scure/base';
 import validate, { Network } from 'bitcoin-address-validation';
 
 import { PsbtInputAccounts, SatsConnector } from './base';
-
-const getWalletNetwork = (network: Network) => ({
-  type: network === 'mainnet' ? BitcoinNetworkType.Mainnet : BitcoinNetworkType.Testnet4
-});
 
 declare global {
   interface Window {
@@ -28,46 +17,33 @@ class XverseConnector extends SatsConnector {
   }
 
   async connect(): Promise<void> {
-    return new Promise(async (resolve, reject) => {
-      await getAddress({
-        payload: {
-          purposes: [AddressPurpose.Ordinals, AddressPurpose.Payment],
-          message: 'Address for receiving Ordinals and payments',
-          network: getWalletNetwork(this.network)
-        },
-        onFinish: (res) => {
-          const { address: ordinalsAddress } = res.addresses.find(
-            (address) => address.purpose === AddressPurpose.Ordinals
-          ) as {
-            address: string;
-            publicKey: string;
-            purpose: string;
-          };
+    const response = await request('wallet_connect', null);
 
-          const { address: paymentAddress, publicKey } = res.addresses.find(
-            (address) => address.purpose === AddressPurpose.Payment
-          ) as {
-            address: string;
-            publicKey: string;
-            purpose: string;
-          };
+    if (response.status === 'error') {
+      if (response.error.code === RpcErrorCode.USER_REJECTION) {
+        throw new Error('User rejected connect');
+      }
+      throw new Error(response.error.message);
+    }
 
-          if (!validate(paymentAddress, this.network)) {
-            throw new Error(`Invalid Network. Please switch to Bitcoin ${this.network}.`);
-          }
+    const addresses = response.result.addresses;
 
-          // P2SH
-          this.paymentAddress = paymentAddress;
-          // P2TR
-          this.ordinalsAddress = ordinalsAddress;
-          this.publicKey = publicKey;
-          resolve();
-        },
-        onCancel: () => {
-          reject(new Error('User rejected connect'));
-        }
-      });
-    });
+    const ordinalsItem = addresses.find((a) => a.purpose === AddressPurpose.Ordinals);
+    const paymentItem = addresses.find((a) => a.purpose === AddressPurpose.Payment);
+
+    if (!paymentItem) {
+      throw new Error('No payment address returned');
+    }
+
+    if (!validate(paymentItem.address, this.network)) {
+      throw new Error(`Invalid Network. Please switch to Bitcoin ${this.network}.`);
+    }
+
+    // P2SH
+    this.paymentAddress = paymentItem.address;
+    // P2TR
+    this.ordinalsAddress = ordinalsItem?.address;
+    this.publicKey = paymentItem.publicKey;
   }
 
   on(): void {}
@@ -81,69 +57,72 @@ class XverseConnector extends SatsConnector {
   }
 
   async signMessage(message: string): Promise<string> {
-    return new Promise(async (resolve, reject) => {
-      if (!this.paymentAddress) {
-        return reject(new Error('Something went wrong while connecting'));
-      }
+    if (!this.paymentAddress) {
+      throw new Error('Something went wrong while connecting');
+    }
 
-      await signMessage({
-        payload: {
-          address: this.paymentAddress,
-          message,
-          network: getWalletNetwork(this.network)
-        },
-        onFinish: (response) => {
-          resolve(response);
-        },
-        onCancel: () => reject(new Error('Canceled'))
-      });
+    const response = await request('signMessage', {
+      address: this.paymentAddress,
+      message
     });
+
+    if (response.status === 'error') {
+      if (response.error.code === RpcErrorCode.USER_REJECTION) {
+        throw new Error('Canceled');
+      }
+      throw new Error(response.error.message);
+    }
+
+    return response.result.signature;
   }
 
   async sendToAddress(toAddress: string, amount: number): Promise<string> {
-    return new Promise(async (resolve, reject) => {
-      if (!this.paymentAddress) {
-        return reject(new Error('Something went wrong while connecting'));
-      }
-      await sendBtcTransaction({
-        payload: {
-          network: getWalletNetwork(this.network),
-          recipients: [{ address: toAddress, amountSats: BigInt(amount) }],
-          senderAddress: this.paymentAddress
-        },
-        onFinish: (response) => {
-          resolve(response);
-        },
-        onCancel: () => {
-          reject(new Error('Send BTC Transaction canceled'));
-        }
-      });
+    if (!this.paymentAddress) {
+      throw new Error('Something went wrong while connecting');
+    }
+
+    const response = await request('sendTransfer', {
+      recipients: [{ address: toAddress, amount }]
     });
+
+    if (response.status === 'error') {
+      if (response.error.code === RpcErrorCode.USER_REJECTION) {
+        throw new Error('Send BTC Transaction canceled');
+      }
+      throw new Error(response.error.message);
+    }
+
+    return response.result.txid;
   }
 
   async signPsbt(psbtHex: string, psbtInputAccounts: PsbtInputAccounts[]): Promise<string> {
     // https://docs.xverse.app/sats-connect/bitcoin-methods/signpsbt
-    return new Promise(async (resolve, reject) => {
-      if (!this.ordinalsAddress) {
-        return reject(new Error('Something went wrong while connecting'));
-      }
+    if (!this.ordinalsAddress) {
+      throw new Error('Something went wrong while connecting');
+    }
 
-      const psbtBase64 = base64.encode(hex.decode(psbtHex));
+    const psbtBase64 = base64.encode(hex.decode(psbtHex));
 
-      await signTransaction({
-        payload: {
-          network: getWalletNetwork(this.network),
-          message: 'Sign Transaction',
-          psbtBase64: psbtBase64,
-          broadcast: false,
-          inputsToSign: psbtInputAccounts
-        },
-        onFinish: (response) => {
-          resolve(hex.encode(base64.decode(response.psbtBase64)));
-        },
-        onCancel: () => reject(new Error('Canceled'))
-      });
+    const signInputs = psbtInputAccounts.reduce<Record<string, number[]>>((acc, { address, signingIndexes }) => {
+      acc[address] = signingIndexes;
+
+      return acc;
+    }, {});
+
+    const response = await request('signPsbt', {
+      psbt: psbtBase64,
+      signInputs,
+      broadcast: false
     });
+
+    if (response.status === 'error') {
+      if (response.error.code === RpcErrorCode.USER_REJECTION) {
+        throw new Error('Canceled');
+      }
+      throw new Error(response.error.message);
+    }
+
+    return hex.encode(base64.decode(response.result.psbt));
   }
 }
 
