@@ -104,7 +104,7 @@ class XverseConnector extends SatsConnector {
     const psbtBase64 = base64.encode(hex.decode(psbtHex));
 
     const signInputs = psbtInputAccounts.reduce<Record<string, number[]>>((acc, { address, signingIndexes }) => {
-      acc[address] = signingIndexes;
+      acc[address] = acc[address] ? [...acc[address], ...signingIndexes] : signingIndexes;
 
       return acc;
     }, {});
